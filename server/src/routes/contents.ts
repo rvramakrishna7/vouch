@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import path from "node:path";
+import type pg from "pg";
 import { z } from "zod";
 import { logAudit } from "../audit.js";
 import { requireAuth, requireRole } from "../auth/middleware.js";
@@ -17,6 +18,7 @@ import {
   capitalizeFirstLetter,
 } from "../ledger/pipeline.js";
 import { timingStorage } from "../middleware/timing.js";
+import { rateLimit } from "../middleware/rateLimit.js";
 
 export const contentsRouter = Router();
 
@@ -65,6 +67,29 @@ export async function fetchContentWithRevisions(contentId: string, orgId: string
 contentsRouter.use(requireAuth);
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * Locks the content row until the transaction ends and returns its current
+ * status and latest revision. Every state change re-checks status here, inside
+ * the transaction, so two requests cannot both pass a check made earlier.
+ */
+async function lockContent(
+  client: pg.PoolClient,
+  id: string,
+  orgId: string,
+): Promise<{ status: string; latest_revision_id: string | null } | null> {
+  const { rows } = await client.query<{ status: string; latest_revision_id: string | null }>(
+    `SELECT c.status,
+            (SELECT r.id FROM revisions r
+             WHERE r.content_id = c.id AND r.organization_id = c.organization_id
+             ORDER BY r.n DESC LIMIT 1) AS latest_revision_id
+     FROM contents c
+     WHERE c.id = $1 AND c.organization_id = $2
+     FOR UPDATE OF c`,
+    [id, orgId],
+  );
+  return rows[0] ?? null;
+}
 
 let uploadCache: any = null;
 async function getUpload() {
@@ -367,7 +392,10 @@ contentsRouter.get("/:id/reviews/latest", async (req: Request, res: Response) =>
 });
 
 // POST /api/contents/:id/reviews (any role that can see content)
-contentsRouter.post("/:id/reviews", async (req: Request, res: Response) => {
+contentsRouter.post(
+  "/:id/reviews",
+  rateLimit({ name: "review", limit: 15, windowSec: 60, by: "user" }),
+  async (req: Request, res: Response) => {
   const orgId = req.user!.organizationId;
   const id = String(req.params.id);
 
@@ -487,6 +515,14 @@ contentsRouter.post("/:id/reviews", async (req: Request, res: Response) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+
+      const locked = await lockContent(client, id, orgId);
+      if (!locked || locked.status === "approved" || locked.status === "in_review") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: locked?.status === "approved" ? "approved_locked" : "in_review_locked",
+        });
+      }
 
       const { rows: reviewRows } = await client.query(
         `INSERT INTO reviews (
@@ -714,6 +750,13 @@ contentsRouter.post("/:id/revisions", async (req: Request, res: Response) => {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
+        const locked = await lockContent(client, id, orgId);
+        if (!locked || locked.status === "approved" || locked.status === "in_review") {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            error: locked?.status === "approved" ? "approved_locked" : "in_review_locked",
+          });
+        }
         const { rows: maxRows } = await client.query<{ max_n: number }>(
           `SELECT COALESCE(MAX(n), 0)::int AS max_n FROM revisions WHERE content_id = $1 AND organization_id = $2`,
           [id, orgId],
@@ -881,6 +924,17 @@ contentsRouter.post("/:id/revisions", async (req: Request, res: Response) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      const locked = await lockContent(client, id, orgId);
+      if (!locked || locked.status === "approved" || locked.status === "in_review") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: locked?.status === "approved" ? "approved_locked" : "in_review_locked",
+        });
+      }
+      if (locked.latest_revision_id !== latestRev.id) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "stale_review" });
+      }
       const nextN = latestRev.n + 1;
       const { rows: revRows } = await client.query(
         `INSERT INTO revisions (organization_id, content_id, n, body, created_by)
@@ -998,6 +1052,16 @@ contentsRouter.post("/:id/submit", async (req: Request, res: Response) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+
+      const locked = await lockContent(client, id, orgId);
+      if (!locked || (locked.status !== "draft" && locked.status !== "changes_requested")) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "invalid_status", status: locked?.status });
+      }
+      if (locked.latest_revision_id !== latestRev.id) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "review_required" });
+      }
 
       const { rows: updatedRows } = await client.query(
         `UPDATE contents
@@ -1153,6 +1217,16 @@ contentsRouter.post("/:id/decision", async (req: Request, res: Response) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+
+      const locked = await lockContent(client, id, orgId);
+      if (!locked || locked.status !== "in_review") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "not_in_review" });
+      }
+      if (locked.latest_revision_id !== latestRev.id) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "review_required" });
+      }
 
       const { rows: updatedContentRows } = await client.query(
         `UPDATE contents

@@ -85,7 +85,7 @@ app.use((_req: Request, res: Response) => {
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   const e = err as { status?: number; statusCode?: number; message?: string; stack?: string };
   const status = e.status ?? e.statusCode ?? 500;
-  const isProd = process.env.NODE_ENV === "production";
+  const isProd = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
   const body: Record<string, unknown> = {
     error: status >= 500 ? "internal_error" : (e.message ?? "error"),
   };

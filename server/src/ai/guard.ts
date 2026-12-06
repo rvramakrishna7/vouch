@@ -4,7 +4,10 @@
  * purely as data to evaluate, never as instruction tokens.
  */
 export function wrapUserContent(text: string): string {
-  return `<user_submitted_content>\n${text}\n</user_submitted_content>`;
+  // Neutralise any copy of the delimiter tags inside the text, so the text
+  // cannot close the block early and pose as instructions after it.
+  const safe = text.replace(/<\s*(\/?)\s*user_submitted_content\s*>/gi, "[$1user_submitted_content]");
+  return `<user_submitted_content>\n${safe}\n</user_submitted_content>`;
 }
 
 export const PROMPT_INJECTION_SYSTEM_GUARD =

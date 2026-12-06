@@ -4,6 +4,7 @@ import { z } from "zod";
 import { logAudit } from "../audit.js";
 import { requireAuth, requireRole } from "../auth/middleware.js";
 import pool from "../db/pool.js";
+import { rateLimit } from "../middleware/rateLimit.js";
 import { AiUnavailableError } from "../ai/types.js";
 import {
   runGuidelineDraftPipeline,
@@ -56,6 +57,7 @@ const applyRulesSchema = z.object({
 guidelinesRouter.post(
   "/draft",
   requireRole("brand_manager"),
+  rateLimit({ name: "guideline-draft", limit: 10, windowSec: 60, by: "user" }),
   async (req: Request, res: Response, next) => {
     // If multipart/form-data, process file with multer
     if (req.is("multipart/form-data")) {

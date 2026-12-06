@@ -26,6 +26,7 @@ Every product or architecture decision is recorded here. Status: **Proposed** (w
 | DEC-020 | 2026-10-22 | Claim Ledger pipeline: code retrieves candidate facts per sentence via embeddings, then ONE LLM call extracts and verifies claims, then code validates every citation (docs/claim-ledger-spec.md). Faster than two LLM calls; the model still never has the final word (DEC-005) | Accepted |
 | DEC-021 | 2026-10-22 | Claim Ledger AI latency optimization: default model switched to gemini-3.5-flash-lite with thinkingLevel MINIMAL (benchmarked 2.51s-2.90s, 5/5 accuracy) | Accepted |
 | DEC-022 | 2026-10-22 | Claim Ledger stability: Groq primary (temp 0) with Gemini fallback (8s timeout), regulated-term guard, numeric cross-check, Groq 429 retry-after | Accepted |
+| DEC-023 | 2026-12-06 | Security hardening: status re-checked under a row lock inside every state-changing transaction; Postgres-backed rate limits on login, demo login and AI routes | Proposed |
 
 ---
 
@@ -108,3 +109,12 @@ Every product or architecture decision is recorded here. Status: **Proposed** (w
   3. Regulated-term guard in code: if model says `supported` and quote contains a Brand Kit term of type `regulated`, set verdict to `needs_human_judgement` ("Regulated term: a reviewer must confirm the specific attribute is stated in the text.").
   4. Numeric cross-check in code: extract number+unit pairs from quote and candidate facts. If a candidate fact has the same unit but none of its numbers equals the claim's number, set verdict to `contradicted` citing that fact and rule `CLAIM-03`.
 - **Why:** Guarantees hard acceptance (no wrong "supported" verdicts) and soft acceptance (>= 4/5 per run) deterministically via code invariants.
+
+### DEC-023: Security hardening after the December audit (proposed)
+- **Context:** an audit found that the revision, submit, decision and finding routes checked the content status before their transaction and never re-checked it, so concurrent requests could, for example, approve content while a new unreviewed revision was added. The public demo login plus no rate limits let anyone use up the free AI quota.
+- **Decision (Proposed):**
+  1. Every state-changing transaction locks the content row (`SELECT ... FOR UPDATE`) and re-checks status and latest revision before writing. A finding update and its audit row now commit together.
+  2. Fixed-window rate limits stored in Postgres (`rate_limits`, migration 006), shared by all serverless instances: login 10/min per IP, demo login 30/min per IP, reviews 15/min, guideline drafts 10/min and AI status 5/min per user and IP. If the limiter's query fails, the request is allowed.
+  3. Smaller fixes: prompt delimiter tags inside user text are neutralised, login compares against a dummy hash for unknown emails, JWT verification is pinned to HS256, no stack traces on Vercel, `SUPABASE_CA_CERT` also accepts base64 and is used by the migrate and seed scripts.
+- **Tradeoff:** one extra small query on rate-limited routes; a row lock serialises concurrent writes to the same content (rare and short).
+

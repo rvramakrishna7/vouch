@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth } from "../auth/middleware.js";
+import { rateLimit } from "../middleware/rateLimit.js";
 import {
   testGeminiStatus,
   testGroqStatus,
@@ -10,7 +11,11 @@ import {
 export const aiRouter = Router();
 
 // GET /api/ai/status (requireAuth)
-aiRouter.get("/status", requireAuth, async (_req: Request, res: Response) => {
+aiRouter.get(
+  "/status",
+  requireAuth,
+  rateLimit({ name: "ai-status", limit: 5, windowSec: 60, by: "user" }),
+  async (_req: Request, res: Response) => {
   try {
     const geminiStart = performance.now();
     const [geminiRes, groqRes] = await Promise.all([
