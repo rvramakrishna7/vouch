@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { buildSslConfig } from "../src/db/ssl.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,9 +23,7 @@ if (!connectionString) {
 
 const client = new pg.Client({
   connectionString,
-  ssl: {
-    rejectUnauthorized: false,
-  },
+  ssl: buildSslConfig(process.env.SUPABASE_CA_CERT),
   connectionTimeoutMillis: 10000,
 });
 

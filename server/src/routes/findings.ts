@@ -158,50 +158,78 @@ findingsRouter.patch("/:id/resolution", async (req: Request, res: Response) => {
       return res.status(409).json({ error: "stale_review" });
     }
 
-    // 4. Update the finding
-    let updatedRows;
-    if (action === "accept") {
-      updatedRows = await pool.query(
-        `UPDATE findings
-         SET resolution = 'accepted', replacement_text = NULL, dismiss_reason = NULL
-         WHERE id = $1 AND organization_id = $2
-         RETURNING *`,
-        [id, orgId],
+    // 4. Update the finding and write its audit row in one transaction. The
+    //    content row is locked and its status re-checked, so a submit or an
+    //    approval cannot slip in between the checks above and this write.
+    const client = await pool.connect();
+    let updatedFinding;
+    try {
+      await client.query("BEGIN");
+
+      const { rows: lockedRows } = await client.query<{ status: string }>(
+        `SELECT status FROM contents WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+        [finding.content_id, orgId],
       );
-    } else if (action === "edit") {
-      updatedRows = await pool.query(
-        `UPDATE findings
-         SET resolution = 'edited', replacement_text = $3, dismiss_reason = NULL
-         WHERE id = $1 AND organization_id = $2
-         RETURNING *`,
-        [id, orgId, text!.trim()],
-      );
-    } else {
-      updatedRows = await pool.query(
-        `UPDATE findings
-         SET resolution = 'dismissed', dismiss_reason = $3, replacement_text = NULL
-         WHERE id = $1 AND organization_id = $2
-         RETURNING *`,
-        [id, orgId, reason!.trim()],
-      );
+      const lockedStatus = lockedRows[0]?.status;
+      if (lockedStatus === "approved" || lockedStatus === "in_review") {
+        await client.query("ROLLBACK");
+        return res
+          .status(409)
+          .json({ error: lockedStatus === "approved" ? "approved_locked" : "in_review_locked" });
+      }
+
+      let updatedRows;
+      if (action === "accept") {
+        updatedRows = await client.query(
+          `UPDATE findings
+           SET resolution = 'accepted', replacement_text = NULL, dismiss_reason = NULL
+           WHERE id = $1 AND organization_id = $2
+           RETURNING *`,
+          [id, orgId],
+        );
+      } else if (action === "edit") {
+        updatedRows = await client.query(
+          `UPDATE findings
+           SET resolution = 'edited', replacement_text = $3, dismiss_reason = NULL
+           WHERE id = $1 AND organization_id = $2
+           RETURNING *`,
+          [id, orgId, text!.trim()],
+        );
+      } else {
+        updatedRows = await client.query(
+          `UPDATE findings
+           SET resolution = 'dismissed', dismiss_reason = $3, replacement_text = NULL
+           WHERE id = $1 AND organization_id = $2
+           RETURNING *`,
+          [id, orgId, reason!.trim()],
+        );
+      }
+
+      updatedFinding = updatedRows.rows[0];
+
+      // 5. Audit row per write
+      await logAudit({
+        organizationId: orgId,
+        actor: req.user!.id,
+        action: "finding.resolve",
+        entity: `finding:${id}`,
+        payload: {
+          finding_id: id,
+          content_id: finding.content_id,
+          action,
+          ...(action === "edit" ? { replacement_text: text!.trim() } : {}),
+          ...(action === "dismiss" ? { dismiss_reason: reason!.trim() } : {}),
+        },
+        client,
+      });
+
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
     }
-
-    const updatedFinding = updatedRows.rows[0];
-
-    // 5. Audit row per write
-    await logAudit({
-      organizationId: orgId,
-      actor: req.user!.id,
-      action: "finding.resolve",
-      entity: `finding:${id}`,
-      payload: {
-        finding_id: id,
-        content_id: finding.content_id,
-        action,
-        ...(action === "edit" ? { replacement_text: text!.trim() } : {}),
-        ...(action === "dismiss" ? { dismiss_reason: reason!.trim() } : {}),
-      },
-    });
 
     return res.json({ finding: updatedFinding, ...updatedFinding });
   } catch (err) {

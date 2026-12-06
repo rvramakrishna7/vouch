@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import { timingStorage } from "../middleware/timing.js";
+import { buildSslConfig } from "./ssl.js";
 
 const { Pool } = pg;
 
@@ -28,19 +29,9 @@ if (!connectionString) {
   console.warn("DATABASE_URL environment variable is not set");
 }
 
-let sslConfig: pg.ConnectionConfig["ssl"];
-const caCert = process.env.SUPABASE_CA_CERT;
-
-if (caCert) {
-  sslConfig = {
-    rejectUnauthorized: true,
-    ca: caCert,
-  };
-} else {
+const sslConfig = buildSslConfig(process.env.SUPABASE_CA_CERT);
+if (!process.env.SUPABASE_CA_CERT?.trim()) {
   console.warn("[pool] SUPABASE_CA_CERT not set; TLS running with rejectUnauthorized: false (DEC-016)");
-  sslConfig = {
-    rejectUnauthorized: false,
-  };
 }
 
 export const pool = new Pool({

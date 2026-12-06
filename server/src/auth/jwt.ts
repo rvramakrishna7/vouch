@@ -15,11 +15,11 @@ function getSecret(): string {
 }
 
 export function signToken(payload: TokenPayload): string {
-  return jwt.sign(payload, getSecret(), { expiresIn: "8h" });
+  return jwt.sign(payload, getSecret(), { algorithm: "HS256", expiresIn: "8h" });
 }
 
 export function verifyToken(token: string): TokenPayload {
-  const decoded = jwt.verify(token, getSecret());
+  const decoded = jwt.verify(token, getSecret(), { algorithms: ["HS256"] });
   if (!decoded || typeof decoded !== "object") {
     throw new Error("Invalid token payload");
   }

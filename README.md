@@ -126,6 +126,8 @@ Server environment variables:
 | `DEMO_LOGIN_ENABLED` | `true` to show the one-click demo logins |
 | `LEDGER_PRIMARY_PROVIDER` | Optional, `groq` (default) or `gemini` |
 | `AI_FORCE_FAIL` | Test hook only: `gemini` or `all` simulates provider outages |
+| `SUPABASE_CA_CERT` | Recommended: Supabase CA certificate (PEM or base64) so the database certificate is verified |
+| `RATE_LIMIT_ENABLED` | Optional, `false` turns off the Postgres-backed rate limits (on by default, off in tests) |
 
 ## Project documents
 

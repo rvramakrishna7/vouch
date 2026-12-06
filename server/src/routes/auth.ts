@@ -6,8 +6,15 @@ import { signToken } from "../auth/jwt.js";
 import { timingStorage } from "../middleware/timing.js";
 import { requireAuth, requireRole } from "../auth/middleware.js";
 import pool from "../db/pool.js";
+import { rateLimit } from "../middleware/rateLimit.js";
 
 export const authRouter = Router();
+
+// bcrypt hash (cost 10, same as seeded users) of a random string that was thrown away.
+// Precomputed so it adds nothing to cold starts.
+// Compared against when the email does not exist, so a login for an unknown
+// email takes as long as one for a real email (no account enumeration by timing).
+const DUMMY_PASSWORD_HASH = "$2b$10$w/qakXFvgmO1n6bb0Fkv9.6TCCmgg4TrANKcyZtZCyUwbbpwVjgF2";
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -20,7 +27,7 @@ const demoSchema = z.object({
 });
 
 // POST /api/auth/login
-authRouter.post("/login", async (req: Request, res: Response) => {
+authRouter.post("/login", rateLimit({ name: "login", limit: 10, windowSec: 60, by: "ip" }), async (req: Request, res: Response) => {
   const parseResult = loginSchema.safeParse(req.body);
   if (!parseResult.success) {
     return res.status(400).json({ error: "invalid_input" });
@@ -45,14 +52,10 @@ authRouter.post("/login", async (req: Request, res: Response) => {
       [email.toLowerCase().trim()],
     );
 
-    if (rows.length === 0) {
-      return res.status(401).json({ error: "invalid_credentials" });
-    }
-
     const user = rows[0];
     const authStart = performance.now();
-    const passwordMatch = await bcrypt.compare(password, user.password_hash);
-    if (!passwordMatch) {
+    const passwordMatch = await bcrypt.compare(password, user?.password_hash ?? DUMMY_PASSWORD_HASH);
+    if (!user || !passwordMatch) {
       return res.status(401).json({ error: "invalid_credentials" });
     }
 
@@ -94,7 +97,7 @@ authRouter.post("/login", async (req: Request, res: Response) => {
 });
 
 // POST /api/auth/demo
-authRouter.post("/demo", async (req: Request, res: Response) => {
+authRouter.post("/demo", rateLimit({ name: "demo", limit: 30, windowSec: 60, by: "ip" }), async (req: Request, res: Response) => {
   if (process.env.DEMO_LOGIN_ENABLED !== "true") {
     return res.status(404).json({ error: "not_found" });
   }
